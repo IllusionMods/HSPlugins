@@ -166,7 +166,7 @@ namespace NodesConstraints
             public bool fixDynamicBone;
             public int? uniqueLoadId;
             public bool destroyed = false;
-            public ObjectCtrlInfo parentObject, childObject; // only while waiting for a missing bone
+            public ObjectCtrlInfo parentObject, childObject; // owners of the two ends, to park the constraint if a bone goes away
             public string parentPath, childPath;
             private VectorLine _debugLine;
             private VectorLine DebugLine
@@ -1424,7 +1424,7 @@ namespace NodesConstraints
             }
             if (toDelete != null)
                 for (int i = toDelete.Count - 1; i >= 0; --i)
-                    RemoveConstraintAt(toDelete[i]);
+                    RemoveOrParkConstraintAt(toDelete[i]);
         }
 
         // Applies all the constraints indiscriminately after everything overwriting everything
@@ -1471,7 +1471,7 @@ namespace NodesConstraints
             }
             if (toDelete != null)
                 for (int i = toDelete.Count - 1; i >= 0; --i)
-                    RemoveConstraintAt(toDelete[i]);
+                    RemoveOrParkConstraintAt(toDelete[i]);
 
             if (_debugMode && _selectedBone != null)
             {
@@ -2245,6 +2245,8 @@ namespace NodesConstraints
                 newConstraint.originalChildPosition = newConstraint.childTransform.localPosition;
                 newConstraint.originalChildRotation = newConstraint.childTransform.localRotation;
                 newConstraint.originalChildScale = newConstraint.childTransform.localScale;
+                newConstraint.parentObject = OwnerOf(parentTransform, out newConstraint.parentPath);
+                newConstraint.childObject = OwnerOf(childTransform, out newConstraint.childPath);
 
                 _constraints.Add(newConstraint);
                 TimelineCompatibility.RefreshInterpolablesList();
@@ -2301,6 +2303,44 @@ namespace NodesConstraints
             _waiting.Clear();
             _constraints.Clear();
             _selectedConstraint = null;
+        }
+
+        // A bone gone while its object stays (character replaced, uncensor swapped): park the constraint until the bone is back.
+        private void RemoveOrParkConstraintAt(int index)
+        {
+            Constraint c = _constraints[index];
+            if (c.destroyed || c.parentPath == null || c.childPath == null || c.parentObject?.guideObject == null || c.childObject?.guideObject == null)
+            {
+                RemoveConstraintAt(index);
+                return;
+            }
+            if (c.childTransform != null)
+            {
+                if (c.position && c.resetOriginalPosition) c.childTransform.localPosition = c.originalChildPosition;
+                if (c.rotation && c.resetOriginalRotation) c.childTransform.localRotation = c.originalChildRotation;
+                if (c.scale && c.resetOriginalScale) c.childTransform.localScale = c.originalChildScale;
+            }
+            _constraints.RemoveAt(index);
+            c.parentTransform = c.childTransform = null;
+            c.parent = c.child = null;
+            _waiting.Add(c);
+            if (c == _selectedConstraint)
+                _selectedConstraint = null;
+            Logger.LogInfo($"Constraint {(string.IsNullOrEmpty(c.alias) ? c.childPath : c.alias)} lost a bone, waiting for it");
+            TimelineCompatibility.RefreshInterpolablesList();
+        }
+
+        private static ObjectCtrlInfo OwnerOf(Transform t, out string path)
+        {
+            for (Transform p = t; p != null; p = p.parent)
+                foreach (ObjectCtrlInfo oci in Studio.Studio.Instance.dicObjectCtrl.Values)
+                    if (oci?.guideObject != null && oci.guideObject.transformTarget == p)
+                    {
+                        path = t.GetPathFrom(p);
+                        return oci;
+                    }
+            path = null;
+            return null;
         }
 
         private void RemoveConstraintAt(int index)
