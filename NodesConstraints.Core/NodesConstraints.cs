@@ -166,8 +166,11 @@ namespace NodesConstraints
             public bool fixDynamicBone;
             public int? uniqueLoadId;
             public bool destroyed = false;
-            public ObjectCtrlInfo parentObject, childObject; // owners of the two ends, to park the constraint if a bone goes away
+            // Used while parked: owners and paths of both ends, and the old list index
+            public ObjectCtrlInfo parentObject, childObject;
             public string parentPath, childPath;
+            public int waitingIndex;
+            public bool parentBaselineMissing;
             private VectorLine _debugLine;
             private VectorLine DebugLine
             {
@@ -794,8 +797,9 @@ namespace NodesConstraints
         private readonly Constraint _displayedConstraint = new Constraint();
         private Constraint _selectedConstraint;
         private readonly List<Constraint> _constraints = new List<Constraint>();
-        // Loaded constraints whose bone is missing (another body or uncensor): kept, saved, attached when the bone appears
+        // Constraints waiting for an uncensor bone, not saved
         private readonly List<Constraint> _waiting = new List<Constraint>();
+        private static bool _waitForUncensor; // true if UncensorSelector is hooked
         private Vector2 _scroll;
         private HashSet<GuideObject> _selectedGuideObjects;
         private bool _initUI;
@@ -971,6 +975,9 @@ namespace NodesConstraints
             _kkAnimationControllerInstalled = BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.deathweasel.bepinex.animationcontroller");
 #endif
             _imguiBackground = IMGUIExtensions.CreateUGUIPanelForIMGUI();
+#if KOIKATSU || AISHOUJO || HONEYSELECT2
+            HookUncensorSelector(HarmonyExtensions.CreateInstance(GUID + ".uncensorselector"));
+#endif
             this.ExecuteDelayed(() =>
             {
                 _parentCircle = VectorLine.SetLine(Color.green, new Vector3[16]);
@@ -993,8 +1000,6 @@ namespace NodesConstraints
             _deltaTime = Time.deltaTime;
             if (_studioLoaded == false)
                 return;
-            if (_waiting.Count > 0)
-                UpdateWaiting();
             _totalActiveExpressions = _allExpressions.Count(e => e.enabled && e.gameObject.activeInHierarchy);
             if (Camera.main.GetComponent<Expression>() != null)
                 _totalActiveExpressions += 1; // Expression is added to MainCamera in Init()
@@ -1424,7 +1429,7 @@ namespace NodesConstraints
             }
             if (toDelete != null)
                 for (int i = toDelete.Count - 1; i >= 0; --i)
-                    RemoveOrParkConstraintAt(toDelete[i]);
+                    RemoveConstraintAt(toDelete[i]);
         }
 
         // Applies all the constraints indiscriminately after everything overwriting everything
@@ -1471,7 +1476,7 @@ namespace NodesConstraints
             }
             if (toDelete != null)
                 for (int i = toDelete.Count - 1; i >= 0; --i)
-                    RemoveOrParkConstraintAt(toDelete[i]);
+                    RemoveConstraintAt(toDelete[i]);
 
             if (_debugMode && _selectedBone != null)
             {
@@ -2256,57 +2261,12 @@ namespace NodesConstraints
                 newConstraint.originalChildPosition = newConstraint.childTransform.localPosition;
                 newConstraint.originalChildRotation = newConstraint.childTransform.localRotation;
                 newConstraint.originalChildScale = newConstraint.childTransform.localScale;
-                newConstraint.parentObject = OwnerOf(parentTransform, out newConstraint.parentPath);
-                newConstraint.childObject = OwnerOf(childTransform, out newConstraint.childPath);
 
                 _constraints.Add(newConstraint);
                 TimelineCompatibility.RefreshInterpolablesList();
                 return newConstraint;
             }
             return null;
-        }
-
-        // Drops waiting constraints whose object was deleted and attaches those whose bones have appeared
-        private void UpdateWaiting()
-        {
-            for (int i = _waiting.Count - 1; i >= 0; i--)
-            {
-                Constraint c = _waiting[i];
-                if (c.parentObject.guideObject == null || c.childObject.guideObject == null)
-                {
-                    _waiting.RemoveAt(i);
-                    c.Destroy();
-                    continue;
-                }
-                if (Time.frameCount % 30 != 0)
-                    continue;
-                c.parentTransform = c.parentObject.guideObject.transformTarget.Find(c.parentPath);
-                c.childTransform = c.childObject.guideObject.transformTarget.Find(c.childPath);
-                if (c.parentTransform == null || c.childTransform == null)
-                    continue;
-
-                _waiting.RemoveAt(i);
-                if (_constraints.Any(e => e.parentTransform == c.parentTransform && e.childTransform == c.childTransform))
-                {
-                    c.Destroy(); // made again meanwhile (e.g. by another plugin)
-                    continue;
-                }
-                if (_allGuideObjects.TryGetValue(c.parentTransform, out c.parent) == false)
-                    c.parent = null;
-                if (_allGuideObjects.TryGetValue(c.childTransform, out c.child) == false)
-                    c.child = null;
-                c.originalChildPosition = c.childTransform.localPosition;
-                c.originalChildRotation = c.childTransform.localRotation;
-                c.originalChildScale = c.childTransform.localScale;
-                if (c.originalParentScale == Vector3.zero) // not in the save
-                {
-                    c.originalParentPosition = c.parentTransform.position;
-                    c.originalParentRotation = c.parentTransform.rotation;
-                    c.originalParentScale = c.parentTransform.lossyScale;
-                }
-                _constraints.Add(c);
-                TimelineCompatibility.RefreshInterpolablesList();
-            }
         }
 
         private void ClearAllConstraints()
@@ -2316,30 +2276,147 @@ namespace NodesConstraints
             _selectedConstraint = null;
         }
 
-        // A bone gone while its object stays (character replaced, uncensor swapped): park the constraint until the bone is back.
-        private void RemoveOrParkConstraintAt(int index)
+#if KOIKATSU || AISHOUJO || HONEYSELECT2
+        // UncensorSelector replaces uncensor bones (e.g. BP's cf_J_Vagina_root) when it reloads a character.
+        // Constraints on them are parked instead of deleted, and come back with the bone.
+        private static bool _uncensorHooked;
+        private readonly Dictionary<Transform, List<Constraint>> _reloading = new Dictionary<Transform, List<Constraint>>();
+
+        private static void HookUncensorSelector(Harmony harmony)
+        {
+            if (_uncensorHooked)
+                return;
+            _uncensorHooked = true;
+            BepInEx.PluginInfo info;
+            if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue("com.deathweasel.bepinex.uncensorselector", out info) == false || info.Instance == null)
+                return;
+            Type controller = info.Instance.GetType().GetNestedType("UncensorSelectorController", AccessTools.all);
+            if (controller == null)
+                return;
+            foreach (string name in new[] { "ReloadCharacterBody", "ReloadCharacterPenis", "ReloadCharacterBalls" })
+            {
+                MethodInfo method = AccessTools.Method(controller, name);
+                if (method == null)
+                {
+                    _self.Logger.LogError("UncensorSelector " + name + " not found, constraints on uncensor bones are deleted when they go away");
+                    continue;
+                }
+                harmony.Patch(method, prefix: new HarmonyMethod(typeof(NodesConstraints), nameof(BeforeUncensorReload)));
+                if (name == "ReloadCharacterBody")
+                    _waitForUncensor = true;
+            }
+        }
+
+        // The old bones still exist here, so remember where each constraint points
+        private static void BeforeUncensorReload(object __instance)
+        {
+            if (_self == null || _self._studioLoaded == false)
+                return;
+            Transform root = ((Component)__instance).transform;
+            if (_self._reloading.ContainsKey(root))
+                return;
+            List<Constraint> touched = new List<Constraint>();
+            foreach (Constraint c in _self._constraints)
+            {
+                if (c.parentTransform == null || c.childTransform == null || (c.parentTransform.IsChildOf(root) == false && c.childTransform.IsChildOf(root) == false))
+                    continue;
+                c.parentObject = OwnerOf(c.parentTransform, out c.parentPath);
+                c.childObject = OwnerOf(c.childTransform, out c.childPath);
+                touched.Add(c);
+            }
+            _self._reloading.Add(root, touched);
+            _self.StartCoroutine(_self.AfterUncensorReload(root));
+        }
+
+        // By the end of the frame the old bones are gone and the new ones are in
+        private System.Collections.IEnumerator AfterUncensorReload(Transform root)
+        {
+            yield return new WaitForEndOfFrame();
+            List<Constraint> touched = _reloading[root];
+            _reloading.Remove(root);
+            for (int i = _constraints.Count - 1; i >= 0; i--)
+            {
+                Constraint c = _constraints[i];
+                if (touched.Contains(c) && (c.parentTransform == null || c.childTransform == null))
+                    ParkConstraintAt(i);
+            }
+            AttachWaiting();
+            foreach (Constraint c in touched)
+                if (_waiting.Contains(c))
+                    Logger.LogInfo($"Constraint {(string.IsNullOrEmpty(c.alias) ? c.childPath : c.alias)}: its bone went away with the uncensor; kept until an uncensor that has it is picked");
+        }
+
+        private void ParkConstraintAt(int index)
         {
             Constraint c = _constraints[index];
-            if (c.destroyed || c.parentPath == null || c.childPath == null || c.parentObject?.guideObject == null || c.childObject?.guideObject == null)
+            if (c.parentObject?.guideObject == null || c.childObject?.guideObject == null)
             {
                 RemoveConstraintAt(index);
                 return;
             }
-            if (c.childTransform != null)
-            {
-                if (c.position && c.resetOriginalPosition) c.childTransform.localPosition = c.originalChildPosition;
-                if (c.rotation && c.resetOriginalRotation) c.childTransform.localRotation = c.originalChildRotation;
-                if (c.scale && c.resetOriginalScale) c.childTransform.localScale = c.originalChildScale;
-            }
+            ResetChild(c);
             _constraints.RemoveAt(index);
             c.parentTransform = c.childTransform = null;
             c.parent = c.child = null;
+            c.freeMove = false;
+            c.waitingIndex = index;
             _waiting.Add(c);
             if (c == _selectedConstraint)
                 _selectedConstraint = null;
-            Logger.LogInfo($"Constraint {(string.IsNullOrEmpty(c.alias) ? c.childPath : c.alias)} lost a bone, waiting for it");
             TimelineCompatibility.RefreshInterpolablesList();
         }
+
+        // Re-attach parked constraints whose bones are back
+        private void AttachWaiting()
+        {
+            bool changed = false;
+            foreach (Constraint c in _waiting.OrderBy(e => e.waitingIndex).ToList())
+            {
+                if (c.parentObject.guideObject == null || c.childObject.guideObject == null)
+                {
+                    _waiting.Remove(c);
+                    c.Destroy();
+                    changed = true;
+                    continue;
+                }
+                Transform parentT = Resolve(c.parentObject, c.parentPath), childT = Resolve(c.childObject, c.childPath);
+                if (parentT == null || childT == null)
+                    continue;
+                if (_constraints.Any(e => e.parentTransform == parentT && e.childTransform == childT || e.parentTransform == childT && e.childTransform == parentT))
+                {
+                    Logger.LogError($"Constraint {(string.IsNullOrEmpty(c.alias) ? c.childPath : c.alias)} not attached: another constraint links the same bones (BetterPenetration auto-target?)");
+                    continue;
+                }
+                _waiting.Remove(c);
+                c.parentTransform = parentT;
+                c.childTransform = childT;
+                if (_allGuideObjects.TryGetValue(parentT, out c.parent) == false)
+                    c.parent = null;
+                if (_allGuideObjects.TryGetValue(childT, out c.child) == false)
+                    c.child = null;
+                c.originalChildPosition = childT.localPosition;
+                c.originalChildRotation = childT.localRotation;
+                c.originalChildScale = childT.localScale;
+                if (c.parentBaselineMissing)
+                {
+                    c.originalParentPosition = parentT.position;
+                    c.originalParentRotation = parentT.rotation;
+                    c.originalParentScale = parentT.lossyScale;
+                    c.parentBaselineMissing = false;
+                }
+                _constraints.Insert(Mathf.Min(c.waitingIndex, _constraints.Count), c);
+                changed = true;
+            }
+            if (changed)
+                TimelineCompatibility.RefreshInterpolablesList();
+        }
+
+        private static Transform Resolve(ObjectCtrlInfo owner, string path)
+        {
+            Transform root = owner.guideObject.transformTarget;
+            return string.IsNullOrEmpty(path) ? root : root.Find(path);
+        }
+#endif
 
         private static ObjectCtrlInfo OwnerOf(Transform t, out string path)
         {
@@ -2357,6 +2434,17 @@ namespace NodesConstraints
         private void RemoveConstraintAt(int index)
         {
             Constraint c = _constraints[index];
+            ResetChild(c);
+            c.Destroy();
+            _constraints.RemoveAt(index);
+            if (c == _selectedConstraint)
+                _selectedConstraint = null;
+            TimelineCompatibility.RefreshInterpolablesList();
+        }
+
+        // Restore the child's original pose if the constraint asks for it
+        private static void ResetChild(Constraint c)
+        {
             if (c.childTransform != null)
             {
                 if (c.position && c.resetOriginalPosition)
@@ -2378,12 +2466,6 @@ namespace NodesConstraints
                         c.child.changeAmount.scale = c.originalChildScale;
                 }
             }
-
-            c.Destroy();
-            _constraints.RemoveAt(index);
-            if (c == _selectedConstraint)
-                _selectedConstraint = null;
-            TimelineCompatibility.RefreshInterpolablesList();
         }
 
         private void DisplayObjectTree(GameObject go, int indent)
@@ -2523,7 +2605,7 @@ namespace NodesConstraints
             Studio.Studio.Instance.ExecuteDelayed(() =>
             {
                 // ids left on constraints already in the scene would catch the imported scene's tracks
-                foreach (Constraint c in _constraints)
+                foreach (Constraint c in _constraints.Concat(_waiting))
                     c.uniqueLoadId = null;
                 LoadSceneGeneric(node.FirstChild, Studio.Studio.Instance.dicObjectCtrl.Where(e => toIgnore.ContainsKey(e.Key) == false).OrderBy(e => SceneInfo_Import_Patches._newToOldKeys[e.Key]).ToList());
             }, 8);
@@ -2538,6 +2620,14 @@ namespace NodesConstraints
         {
             ClearAllConstraints();
             LoadSceneGeneric(node, new SortedDictionary<int, ObjectCtrlInfo>(Studio.Studio.Instance.dicObjectCtrl).ToList());
+        }
+
+        // Only character bones saved by path can wait
+        private static bool CanWaitForBone(XmlNode childNode, List<KeyValuePair<int, ObjectCtrlInfo>> dic, int objectIndex)
+        {
+            return _waitForUncensor && objectIndex >= 0 && dic[objectIndex].Value is OCIChar
+                   && childNode.Attributes["parentPath"] != null && childNode.Attributes["childPath"] != null
+                   && XmlConvert.ToInt32(childNode.Attributes["parentObjectIndex"].Value) != MainCameraParenObjectIndex;
         }
 
         private void LoadSceneGeneric(XmlNode node, List<KeyValuePair<int, ObjectCtrlInfo>> dic)
@@ -2558,6 +2648,8 @@ namespace NodesConstraints
                     parentTransform = dic[parentObjectIndex].Value.guideObject.transformTarget;
                     parentTransform = parentTransform.Find(childNode.Attributes["parentPath"].Value);
                 }
+                if (parentTransform == null && CanWaitForBone(childNode, dic, parentObjectIndex) == false)
+                    continue;
 
                 int childObjectIndex = XmlConvert.ToInt32(childNode.Attributes["childObjectIndex"].Value);
                 if (childObjectIndex >= dic.Count)
@@ -2567,6 +2659,8 @@ namespace NodesConstraints
                 {
                     childTransform = dic[childObjectIndex].Value.guideObject.transformTarget;
                     childTransform = childTransform.Find(childNode.Attributes["childPath"].Value);
+                    if (childTransform == null && CanWaitForBone(childNode, dic, childObjectIndex) == false)
+                        continue;
                 }
                 else
                 {
@@ -2575,50 +2669,47 @@ namespace NodesConstraints
                     if (childTransform == null)
                         continue;
                 }
-                if (childTransform == null && parentObjectIndex == MainCameraParenObjectIndex)
-                    continue;
-                bool waiting = parentTransform == null || childTransform == null;
 
-                // a missing bone stands in as its object until the constraint is moved to the waiting list below
-                Constraint c = AddConstraint(
-                        childNode.Attributes["enabled"] == null || XmlConvert.ToBoolean(childNode.Attributes["enabled"].Value),
-                        parentTransform ?? dic[parentObjectIndex].Value.guideObject.transformTarget,
-                        childTransform ?? dic[childObjectIndex].Value.guideObject.transformTarget,
-                        XmlConvert.ToBoolean(childNode.Attributes["position"].Value),
-                        new Vector3(
-                                XmlConvert.ToSingle(childNode.Attributes["positionOffsetX"].Value),
-                                XmlConvert.ToSingle(childNode.Attributes["positionOffsetY"].Value),
-                                XmlConvert.ToSingle(childNode.Attributes["positionOffsetZ"].Value)
-                        ),
-                        XmlConvert.ToBoolean(childNode.Attributes["rotation"].Value),
-                        new Quaternion(
-                                XmlConvert.ToSingle(childNode.Attributes["rotationOffsetX"].Value),
-                                XmlConvert.ToSingle(childNode.Attributes["rotationOffsetY"].Value),
-                                XmlConvert.ToSingle(childNode.Attributes["rotationOffsetZ"].Value),
-                                XmlConvert.ToSingle(childNode.Attributes["rotationOffsetW"].Value)
-                        ),
-                        childNode.Attributes["scale"] != null && XmlConvert.ToBoolean(childNode.Attributes["scale"].Value),
-                        childNode.Attributes["scaleOffsetX"] == null
-                                ? Vector3.one
-                                : new Vector3(
-                                        XmlConvert.ToSingle(childNode.Attributes["scaleOffsetX"].Value),
-                                        XmlConvert.ToSingle(childNode.Attributes["scaleOffsetY"].Value),
-                                        XmlConvert.ToSingle(childNode.Attributes["scaleOffsetZ"].Value)
-                                ),
-                        childNode.Attributes["alias"] != null ? childNode.Attributes["alias"].Value : ""
+                bool enabled = childNode.Attributes["enabled"] == null || XmlConvert.ToBoolean(childNode.Attributes["enabled"].Value);
+                bool linkPosition = XmlConvert.ToBoolean(childNode.Attributes["position"].Value);
+                Vector3 positionOffset = new Vector3(
+                        XmlConvert.ToSingle(childNode.Attributes["positionOffsetX"].Value),
+                        XmlConvert.ToSingle(childNode.Attributes["positionOffsetY"].Value),
+                        XmlConvert.ToSingle(childNode.Attributes["positionOffsetZ"].Value)
                 );
+                bool linkRotation = XmlConvert.ToBoolean(childNode.Attributes["rotation"].Value);
+                Quaternion rotationOffset = new Quaternion(
+                        XmlConvert.ToSingle(childNode.Attributes["rotationOffsetX"].Value),
+                        XmlConvert.ToSingle(childNode.Attributes["rotationOffsetY"].Value),
+                        XmlConvert.ToSingle(childNode.Attributes["rotationOffsetZ"].Value),
+                        XmlConvert.ToSingle(childNode.Attributes["rotationOffsetW"].Value)
+                );
+                bool linkScale = childNode.Attributes["scale"] != null && XmlConvert.ToBoolean(childNode.Attributes["scale"].Value);
+                Vector3 scaleOffset = childNode.Attributes["scaleOffsetX"] == null
+                        ? Vector3.one
+                        : new Vector3(
+                                XmlConvert.ToSingle(childNode.Attributes["scaleOffsetX"].Value),
+                                XmlConvert.ToSingle(childNode.Attributes["scaleOffsetY"].Value),
+                                XmlConvert.ToSingle(childNode.Attributes["scaleOffsetZ"].Value)
+                        );
+                string alias = childNode.Attributes["alias"] != null ? childNode.Attributes["alias"].Value : "";
 
-                if (c != null && waiting)
+                Constraint c;
+                if (parentTransform != null && childTransform != null)
+                    c = AddConstraint(enabled, parentTransform, childTransform, linkPosition, positionOffset, linkRotation, rotationOffset, linkScale, scaleOffset, alias);
+                else
                 {
-                    _constraints.Remove(c);
+                    // Bone missing (different uncensor?): park it until a reload brings it back
+                    c = new Constraint
+                    {
+                        enabled = enabled, position = linkPosition, positionOffset = positionOffset, rotation = linkRotation, rotationOffset = rotationOffset,
+                        scale = linkScale, scaleOffset = scaleOffset, alias = alias,
+                        parentObject = dic[parentObjectIndex].Value, parentPath = childNode.Attributes["parentPath"].Value,
+                        childObject = dic[childObjectIndex].Value, childPath = childNode.Attributes["childPath"].Value,
+                        waitingIndex = _constraints.Count, parentBaselineMissing = childNode.Attributes["originalParentScaleX"] == null
+                    };
                     _waiting.Add(c);
-                    c.parentTransform = c.childTransform = null;
-                    c.parent = c.child = null;
-                    c.originalParentScale = Vector3.zero; // recorded on attach unless the save has it
-                    c.parentObject = dic[parentObjectIndex].Value;
-                    c.parentPath = childNode.Attributes["parentPath"].Value;
-                    c.childObject = dic[childObjectIndex].Value;
-                    c.childPath = childNode.Attributes["childPath"].Value;
+                    Logger.LogInfo($"Constraint {(string.IsNullOrEmpty(alias) ? c.childPath : alias)}: its bone is not on the character's uncensor; kept until an uncensor that has it is picked");
                 }
 
                 if (c != null)
@@ -2840,30 +2931,23 @@ namespace NodesConstraints
 
             xmlWriter.WriteAttributeString("version", Version);
 
-            List<Constraint> all = _constraints.Concat(_waiting).ToList();
-            for (int i = 0; i < all.Count; i++)
+            for (int i = 0; i < _constraints.Count; i++)
             {
-                Constraint constraint = all[i];
-                bool waiting = i >= _constraints.Count;
+                Constraint constraint = _constraints[i];
                 int parentObjectIndex = -1;
                 Transform parentT = constraint.parentTransform;
-                if (waiting)
-                    parentObjectIndex = dic.FindIndex(e => e.Value == constraint.parentObject);
-                else if (parentT == Studio.Studio.Instance.cameraCtrl.mainCmaera.transform)
+                if (parentT == Studio.Studio.Instance.cameraCtrl.mainCmaera.transform)
                     parentObjectIndex = MainCameraParenObjectIndex;
                 else
                     while ((parentObjectIndex = dic.FindIndex(e => e.Value.guideObject.transformTarget == parentT)) == -1)
                         parentT = parentT.parent;
-                string parentPath = waiting ? constraint.parentPath : constraint.parentTransform.GetPathFrom(parentT);
+                string parentPath = constraint.parentTransform.GetPathFrom(parentT);
 
                 int childObjectIndex = -1;
                 Transform childT = constraint.childTransform;
-                if (waiting)
-                    childObjectIndex = dic.FindIndex(e => e.Value == constraint.childObject);
-                else
-                    while ((childObjectIndex = dic.FindIndex(e => e.Value.guideObject.transformTarget == childT)) == -1)
-                        childT = childT.parent;
-                string childPath = waiting ? constraint.childPath : constraint.childTransform.GetPathFrom(childT);
+                while ((childObjectIndex = dic.FindIndex(e => e.Value.guideObject.transformTarget == childT)) == -1)
+                    childT = childT.parent;
+                string childPath = constraint.childTransform.GetPathFrom(childT);
 
                 xmlWriter.WriteStartElement("constraint");
 
@@ -2985,17 +3069,21 @@ namespace NodesConstraints
                     {
                         Constraint c = (Constraint)parameter;
                         int uniqueLoadId = _self._constraints.IndexOf(c);
-                        if (uniqueLoadId == -1 && (uniqueLoadId = _self._waiting.IndexOf(c)) != -1)
-                            uniqueLoadId += _self._constraints.Count;
                         if (uniqueLoadId != -1) // Should never happen but just in case
                             writer.WriteValue("parameter", uniqueLoadId);
+                        else if (_self._waiting.Contains(c)) // Parked, so not saved: -1 makes Timeline drop the track on load
+                            writer.WriteValue("parameter", -1);
                     },
                     checkIntegrity: (oci, parameter, leftValue, rightValue) =>
                     {
                         if (parameter == null)
                             return false;
                         Constraint c = (Constraint)parameter;
-                        if (c.destroyed || (c.parentTransform == null || c.childTransform == null) && !_self._waiting.Contains(c))
+                        if (c.destroyed)
+                            return false;
+                        if (_self._waiting.Contains(c))
+                            return c.parentObject.guideObject != null && c.childObject.guideObject != null;
+                        if (c.parentTransform == null || c.childTransform == null)
                             return false;
                         return true;
                     },
