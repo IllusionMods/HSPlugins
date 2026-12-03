@@ -149,6 +149,13 @@ namespace HSPE.AMModules
             private VectorLine _both;
             private VectorLine _circle;
 
+            // Cached active state. Setting VectorLine.active calls
+            // m_vectorObject.Enable -> GetComponent<MeshRenderer>() on every line.
+            // DebugLines.Draw calls SetActive(true) for every bone every frame, so
+            // with N bones this caused 4N GetComponent calls per frame and made
+            // "Show All" drop to ~6 FPS. Skip the write when the state is unchanged.
+            private bool _lastActive = false;
+
             public DebugDynamicBone(DynamicBone db)
             {
                 Transform end = (db.m_Root ?? db.transform).GetFirstLeaf();
@@ -241,6 +248,9 @@ namespace HSPE.AMModules
 
             public void SetActive(bool active)
             {
+                if (this._lastActive == active)
+                    return;
+                this._lastActive = active;
                 this._gravity.active = active;
                 this._force.active = active;
                 this._both.active = active;
