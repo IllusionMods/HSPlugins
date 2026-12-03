@@ -52,7 +52,7 @@ namespace NodesConstraints
     {
         public const string Name = "NodesConstraints";
         public const string GUID = "com.joan6694.illusionplugins.nodesconstraints";
-        public const string Version = "1.6.3";
+        public const string Version = "1.7";
 #if KOIKATSU || AISHOUJO || HONEYSELECT2
         private const string _extSaveKey = "nodesConstraints";
         private const int _saveVersion = 0;
@@ -1998,11 +1998,18 @@ namespace NodesConstraints
             KKAPI.Utilities.IMGUIUtils.DrawTooltip(_windowRect);
         }
 
+        // Another enabled constraint holding the same child on that channel, or null
+        private Constraint OtherDriver(Constraint constraint, Func<Constraint, bool> channel)
+        {
+            return _constraints.FirstOrDefault(c => c != constraint && c.enabled && c.childTransform == constraint.childTransform && channel(c));
+        }
+
         private void SetConstraintEnabled(Constraint constraint, bool newEnabled)
         {
             if (constraint.enabled && newEnabled == false)
             {
-                if (constraint.position)
+                // another constraint still holds the child: leave it to that one
+                if (constraint.position && OtherDriver(constraint, c => c.position) == null)
                 {
                     constraint.smoothPos.disConnectionCurrentTime = constraint.smoothPos.disConnectionTime;
                     constraint.smoothPos.connectionCurrentTime = 0.0f;
@@ -2016,7 +2023,7 @@ namespace NodesConstraints
                     }
                 }
 
-                if (constraint.rotation)
+                if (constraint.rotation && OtherDriver(constraint, c => c.rotation) == null)
                 {
                     constraint.smoothRot.disConnectionCurrentTime = constraint.smoothRot.disConnectionTime;
                     constraint.smoothRot.connectionCurrentTime = 0.0f;
@@ -2030,7 +2037,7 @@ namespace NodesConstraints
                     }
                 }
 
-                if (constraint.scale)
+                if (constraint.scale && OtherDriver(constraint, c => c.scale) == null)
                 {
                     constraint.smoothScale.disConnectionCurrentTime = constraint.smoothScale.disConnectionTime;
                     constraint.smoothScale.connectionCurrentTime = 0.0f;
@@ -2047,9 +2054,13 @@ namespace NodesConstraints
 
             if (constraint.enabled == false && newEnabled)
             {
-                constraint.originalChildPosition = constraint.childTransform.localPosition;
-                constraint.originalChildRotation = constraint.childTransform.localRotation;
-                constraint.originalChildScale = constraint.childTransform.localScale;
+                // another constraint already holds the child: its original is the real one
+                Constraint pos = OtherDriver(constraint, c => c.position);
+                Constraint rot = OtherDriver(constraint, c => c.rotation);
+                Constraint scale = OtherDriver(constraint, c => c.scale);
+                constraint.originalChildPosition = pos != null ? pos.originalChildPosition : constraint.childTransform.localPosition;
+                constraint.originalChildRotation = rot != null ? rot.originalChildRotation : constraint.childTransform.localRotation;
+                constraint.originalChildScale = scale != null ? scale.originalChildScale : constraint.childTransform.localScale;
 
                 if (constraint.position)
                 {
@@ -2511,6 +2522,9 @@ namespace NodesConstraints
             Dictionary<int, ObjectCtrlInfo> toIgnore = new Dictionary<int, ObjectCtrlInfo>(Studio.Studio.Instance.dicObjectCtrl);
             Studio.Studio.Instance.ExecuteDelayed(() =>
             {
+                // ids left on constraints already in the scene would catch the imported scene's tracks
+                foreach (Constraint c in _constraints)
+                    c.uniqueLoadId = null;
                 LoadSceneGeneric(node.FirstChild, Studio.Studio.Instance.dicObjectCtrl.Where(e => toIgnore.ContainsKey(e.Key) == false).OrderBy(e => SceneInfo_Import_Patches._newToOldKeys[e.Key]).ToList());
             }, 8);
         }
