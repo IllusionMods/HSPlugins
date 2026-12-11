@@ -22,6 +22,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
 #endif
+using KKAPI;
 #if KOIKATSU
 using KKAPI.Studio.SaveLoad;
 using ExtensibleSaveFormat;
@@ -43,7 +44,7 @@ namespace NodesConstraints
 #elif AISHOUJO || HONEYSELECT2
     [BepInProcess("StudioNEOV2")]
 #endif
-    [BepInDependency(KKAPI.KoikatuAPI.GUID, KKAPI.KoikatuAPI.VersionConst)]
+    [BepInDependency(KoikatuAPI.GUID, KoikatuAPI.VersionConst)]
 #endif
     public class NodesConstraints : GenericPlugin
 #if IPA
@@ -788,7 +789,13 @@ namespace NodesConstraints
         private SimpleToolbarToggle _toolbarButton;
         private RectTransform _imguiBackground;
         private const int _uniqueId = ('N' << 24) | ('O' << 16) | ('D' << 8) | 'E';
-        private Rect _windowRect = new Rect(Screen.width / 2f - 200, Screen.height / 2f - 300, 400, 600);
+        private static readonly Rect DefaultRect = new Rect(Screen.width / 2f - 200, Screen.height / 2f - 300, 400, 600);
+        private Rect _windowRect = DefaultRect;
+#if BETA
+        private string _title = "Nodes Constraints " + Version + "b";
+#else
+        private string _title = "Nodes Constraints " + Version;
+#endif
         private readonly Constraint _displayedConstraint = new Constraint();
         private Constraint _selectedConstraint;
         private readonly List<Constraint> _constraints = new List<Constraint>();
@@ -1046,12 +1053,9 @@ namespace NodesConstraints
                 _self.ApplyNodesConstraints();
             }
         }
-
+        
         protected override void OnGUI()
         {
-            var skin = GUI.skin;
-            GUI.skin = KKAPI.Utilities.IMGUIUtils.SolidBackgroundGuiSkin;
-
             if (ShowUI == false)
                 return;
             if (_initUI == false)
@@ -1061,12 +1065,58 @@ namespace NodesConstraints
                 _wrapButton.alignment = TextAnchor.MiddleLeft;
                 _initUI = true;
             }
-            _windowRect = GUILayout.Window(_uniqueId, _windowRect, WindowFunction, "Nodes Constraints " + Version
-#if BETA
-                                                                                                                       + "b"
-#endif
-            );
+
+            GUISkin skin = GUI.skin;
+            GUI.skin = IMGUIUtils.SolidBackgroundGuiSkin;
+            _windowRect = GUILayout.Window(_uniqueId, _windowRect, DrawContentsInt, _title);
+
             GUI.skin = skin;
+        }
+
+        private void DrawContentsInt(int id)
+        {
+            int num = GUI.skin.window.border.top - 4;
+            if (GUI.Button(new Rect((float)(_windowRect.width - (double)num - 2.0), 2f, num, num), "X"))
+            {
+                ShowUI = false;
+            }
+            else
+            {
+                try
+                {
+                    WindowFunction(id);
+                    IMGUIUtils.DrawTooltip(_windowRect);
+                }
+                catch (Exception ex)
+                {
+                    if (!ex.Message.Contains("GUILayout"))
+                        Logger.LogError($"[{_title}] GUI crash: {ex}");
+                }
+                _windowRect = IMGUIUtils.DragResizeEatWindow(id, _windowRect);
+
+                if (_windowRect.width < DefaultRect.width)
+                {
+                    var rect = _windowRect;
+                    rect.width = DefaultRect.width;
+                    _windowRect = rect;
+                }
+
+                if (_windowRect.height < DefaultRect.height)
+                {
+                    var rect = _windowRect;
+                    rect.height = DefaultRect.height;
+                    _windowRect = rect;
+                }
+
+                var allowedPositions = new Rect(-_windowRect.width + 50, -_windowRect.height + 50, Screen.width - 50, Screen.height - 50);
+                if (!allowedPositions.Contains(_windowRect.position, true))
+                {
+                    var rect = _windowRect;
+                    rect.x = Mathf.Clamp(rect.x, allowedPositions.x, allowedPositions.width);
+                    rect.y = Mathf.Clamp(rect.y, allowedPositions.y, allowedPositions.height);
+                    _windowRect = rect;
+                }
+            }
         }
         #endregion
 
@@ -1988,8 +2038,6 @@ namespace NodesConstraints
                 }
             }
             GUILayout.EndVertical();
-            GUI.DragWindow();
-            KKAPI.Utilities.IMGUIUtils.DrawTooltip(_windowRect);
         }
 
         // Another enabled constraint holding the same child on that channel, or null

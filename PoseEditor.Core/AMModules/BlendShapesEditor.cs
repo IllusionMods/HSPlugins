@@ -1514,8 +1514,6 @@ namespace HSPE.AMModules
 
             GUILayout.EndVertical();
             GUILayout.EndVertical();
-
-            GUI.DragWindow();
         }
 
         private void SavePreset(string name)

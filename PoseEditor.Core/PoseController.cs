@@ -226,7 +226,6 @@ namespace HSPE
                 GUILayout.EndHorizontal();
                 GUILayout.FlexibleSpace();
                 GUILayout.EndVertical();
-                GUI.DragWindow();
                 return;
             }
             GUILayout.BeginHorizontal();
@@ -249,7 +248,6 @@ namespace HSPE
             GUI.color = c;
             GUILayout.EndHorizontal();
             _currentModule.GUILogic();
-            GUI.DragWindow();
         }
 
         public void ToggleAdvancedMode()

@@ -34,6 +34,7 @@ using BepInEx.Configuration;
 #if KOIKATSU || AISHOUJO || HONEYSELECT2
 using ExtensibleSaveFormat;
 using TMPro;
+using KKAPI.Utilities;
 #endif
 
 namespace HSPE
@@ -95,7 +96,9 @@ namespace HSPE
         private bool _xRot;
         private bool _yRot;
         private bool _zRot;
-        internal Rect _advancedModeRect = new Rect(Screen.width - 650, Screen.height - 370, 650, 370);
+        internal static readonly Rect DefaultAdvancedModeRect = new Rect(Screen.width - 650, Screen.height - 370, 650, 370);
+        internal Rect _advancedModeRect = DefaultAdvancedModeRect;
+        private string _title = "Advanced mode";
         private Canvas _ui;
         private GameObject _nothingText;
         private Transform _controls;
@@ -239,7 +242,7 @@ namespace HSPE
 #endif
             this.ExecuteDelayed2(() =>
             {
-                TimelineCompatibility.Init();
+                ToolBox.TimelineCompatibility.Init();
                 BonesEditor.TimelineCompatibility.Populate();
                 CollidersEditor.TimelineCompatibility.Populate();
                 DynamicBonesEditor.TimelineCompatibility.Populate();
@@ -311,22 +314,81 @@ namespace HSPE
             BoneReorganizer.Update();
         }
 
+        //protected virtual void OnGUI()
+        //{
+        //    if (_poseTarget != null && PoseController.DrawAdvancedMode)
+        //    {
+        //        _imguiBackground.gameObject.SetActive(true);
+        //        IMGUIExtensions.DrawBackground(_advancedModeRect);
+        //        _advancedModeRect = GUILayout.Window(_uniqueId, _advancedModeRect, _poseTarget.AdvancedModeWindow, "Advanced mode");
+        //        IMGUIExtensions.FitRectTransformToRect(_imguiBackground, _advancedModeRect);
+        //    }
+        //    else if (_imguiBackground != null)
+        //    {
+        //        _imguiBackground.gameObject.SetActive(false);
+        //
+        //        if (_poseTarget != null && _poseTarget._blendShapesEditor != null)
+        //        {
+        //            _poseTarget._blendShapesEditor.DisableSubWindow();
+        //        }
+        //    }
+        //}
+
         protected virtual void OnGUI()
         {
-            if (_poseTarget != null && PoseController.DrawAdvancedMode)
+            if (!PoseController.DrawAdvancedMode || _poseTarget == null)
             {
-                _imguiBackground.gameObject.SetActive(true);
-                IMGUIExtensions.DrawBackground(_advancedModeRect);
-                _advancedModeRect = GUILayout.Window(_uniqueId, _advancedModeRect, _poseTarget.AdvancedModeWindow, "Advanced mode");
-                IMGUIExtensions.FitRectTransformToRect(_imguiBackground, _advancedModeRect);
+                return;
             }
-            else if (_imguiBackground != null)
-            {
-                _imguiBackground.gameObject.SetActive(false);
 
-                if (_poseTarget != null && _poseTarget._blendShapesEditor != null)
+            GUISkin skin = GUI.skin;
+            GUI.skin = IMGUIUtils.SolidBackgroundGuiSkin;
+            _advancedModeRect = GUILayout.Window(_uniqueId, _advancedModeRect, DrawContentsInt, _title);
+
+            GUI.skin = skin;
+        }
+
+        private void DrawContentsInt(int id)
+        {
+            int num = GUI.skin.window.border.top - 4;
+            if (GUI.Button(new Rect((float)(_advancedModeRect.width - (double)num - 2.0), 2f, num, num), "X"))
+            {
+                _poseTarget.ToggleAdvancedMode();
+            }
+            else
+            {
+                try
                 {
-                    _poseTarget._blendShapesEditor.DisableSubWindow();
+                    _poseTarget.AdvancedModeWindow(id);
+                    IMGUIUtils.DrawTooltip(_advancedModeRect);
+                }
+                catch (Exception ex)
+                {
+                    if (!ex.Message.Contains("GUILayout"))
+                        HSPE.Logger.LogError($"[{_title}] GUI crash: {ex}");
+                }
+                _advancedModeRect = IMGUIUtils.DragResizeEatWindow(id, _advancedModeRect);
+                if (_advancedModeRect.width < DefaultAdvancedModeRect.width)
+                {
+                    var rect = _advancedModeRect;
+                    rect.width = DefaultAdvancedModeRect.width;
+                    _advancedModeRect = rect;
+                }
+
+                if (_advancedModeRect.height < DefaultAdvancedModeRect.height)
+                {
+                    var rect = _advancedModeRect;
+                    rect.height = DefaultAdvancedModeRect.height;
+                    _advancedModeRect = rect;
+                }
+
+                var allowedPositions = new Rect(-_advancedModeRect.width + 50, -_advancedModeRect.height + 50, Screen.width - 50, Screen.height - 50);
+                if (!allowedPositions.Contains(_advancedModeRect.position, true))
+                {
+                    var rect = _advancedModeRect;
+                    rect.x = Mathf.Clamp(rect.x, allowedPositions.x, allowedPositions.width);
+                    rect.y = Mathf.Clamp(rect.y, allowedPositions.y, allowedPositions.height);
+                    _advancedModeRect = rect;
                 }
             }
         }
