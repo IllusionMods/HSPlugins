@@ -1,4 +1,5 @@
 ﻿using System;
+using BepInEx.Configuration;
 using HarmonyLib;
 using Screencap;
 using UnityEngine;
@@ -22,6 +23,8 @@ namespace VideoExport.ScreenshotPlugins
         private Traverse PluginInstance;
         private Type _screenshotManagerType;
         private bool _isPluginInstanceInitialized;
+        private static readonly System.Reflection.PropertyInfo _resolution360 = AccessTools.Property(typeof(ScreenshotManager), "Resolution360");
+        private static int Resolution360Width => Convert.ToInt32(((ConfigEntryBase)_resolution360.GetValue(null, null)).BoxedValue);
         #endregion
 
         #region Interface
@@ -38,8 +41,9 @@ namespace VideoExport.ScreenshotPlugins
                         if (_in3d) size.x = (size.x - (int)(size.x * ImageSeparationOffset.Value)) * 2;
                         return size;
                     case CaptureType.ThreeHundredSixty:
-                        float width360 = is180.Value ? Resolution360.Value / 2f : Resolution360.Value;
-                        size = new Vector2(width360, Mathf.FloorToInt(Resolution360.Value / 2f));
+                        int res360 = Resolution360Width;
+                        float width360 = is180.Value ? res360 / 2f : res360;
+                        size = new Vector2(width360, Mathf.FloorToInt(res360 / 2f));
                         if (_in3d) size.x *= 2;
                         return size;
                     default:
