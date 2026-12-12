@@ -161,6 +161,8 @@ namespace HSPE.AMModules
             private VectorLine _both;
             private VectorLine _circle;
 
+            private bool _lastActive = false;
+
             public DebugDynamicBone(DynamicBone db)
             {
                 Transform end = (db.m_Root ?? db.transform).GetFirstLeaf();
@@ -253,6 +255,9 @@ namespace HSPE.AMModules
 
             public void SetActive(bool active)
             {
+                if (_lastActive == active)
+                    return;
+                _lastActive = active;
                 _gravity.active = active;
                 _force.active = active;
                 _both.active = active;
