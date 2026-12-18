@@ -24,7 +24,7 @@ namespace HSPE
 #endif
     [BepInDependency(KKAPI.KoikatuAPI.GUID, KKAPI.KoikatuAPI.VersionConst)]
 #endif
-    internal class HSPE : GenericPlugin
+    public class HSPE : GenericPlugin
 #if HONEYSELECT || PLAYHOME
     , IEnhancedPlugin
 #endif
@@ -48,7 +48,7 @@ namespace HSPE
         public const string GUID = "com.joan6694.illusionplugins.poseeditor";
         internal const int saveVersion = 0;
 #endif
-        public const string Version = "2.22.1";
+        public const string Version = "2.22.1.1";
 
 #if IPA
         public override string Name { get { return _name; } }
