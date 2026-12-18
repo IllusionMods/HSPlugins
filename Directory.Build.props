@@ -1,5 +1,14 @@
 <Project>
 	<PropertyGroup>
+		<!-- Sets the 'Company' field on the dll file -->
+		<Authors>https://github.com/IllusionMods/HSPlugins</Authors>
+		<!-- Sets the 'Copyright' field on the dll file -->
+		<Copyright>MIT © 2019</Copyright>
+		<!-- Sets the 'Product name' field on the dll file -->
+		<Product>$(MSBuildProjectName)</Product>
+		<!-- Sets the 'File description' field on the dll file -->
+		<AssemblyTitle>Useful studio plugins for games by Illusion</AssemblyTitle>
+
 		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
 
 		<OutputPath>..\bin\build\$(MSBuildProjectName)\</OutputPath>
@@ -12,6 +21,18 @@
 		<DebugSymbols>true</DebugSymbols>
 		<DebugType>embedded</DebugType>
 		<FileAlignment>512</FileAlignment>
+
+		<!-- NuGet packaging properties -->
+		<PackageId>$(MSBuildProjectName)</PackageId>
+		<PackageVersion>$(Version)</PackageVersion>
+		<PackageDescription>$(AssemblyTitle)</PackageDescription>
+		<PackageProjectUrl>$(Authors)</PackageProjectUrl>
+		<PackageLicenseExpression>MIT</PackageLicenseExpression>
+		<PackageCopyright>$(Copyright)</PackageCopyright>
+		<Company>$(Authors)</Company>
+		<RepositoryUrl>$(Authors)</RepositoryUrl>
+		<RepositoryType>git</RepositoryType>
+		<PackageOutputPath>..\bin\pack</PackageOutputPath>
 	</PropertyGroup>
 
 	<ItemGroup Condition="'$(Configuration)' == 'Debug'">
