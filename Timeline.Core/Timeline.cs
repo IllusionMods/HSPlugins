@@ -4146,6 +4146,9 @@ namespace Timeline
         private void SceneLoad(XmlNode node, List<KeyValuePair<int, ObjectCtrlInfo>> dic)
         {
             ReadInterpolableTree(node, dic);
+            // Interpolables that already exist or lost their object are skipped, which can leave their groups empty.
+            // If kept, these groups would get saved and then multiply every time the scene is imported.
+            _interpolablesTree.RemoveEmptyGroups();
 
             if (node.Attributes["duration"] != null)
                 _duration = XmlConvert.ToSingle(node.Attributes["duration"].Value);
@@ -4195,6 +4198,7 @@ namespace Timeline
             {
                 document.Load(path);
                 ReadInterpolableTree(document.FirstChild, dic, _selectedOCI);
+                _interpolablesTree.RemoveEmptyGroups();
 #if KOIKATSU || SUNSHINE
                 string docGUID = document.FirstChild.Attributes?["GUID"]?.InnerText;
                 int docGr = document.FirstChild.ReadInt("animationGroup");
