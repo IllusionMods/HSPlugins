@@ -34,6 +34,7 @@ namespace HSPE.AMModules
             public EditableValue<Vector3> originalPosition;
             public EditableValue<Quaternion> originalRotation;
             public EditableValue<Vector3> originalScale;
+            public ItemBoneReference itemBone;
 
             public TransformData()
             {
@@ -47,6 +48,16 @@ namespace HSPE.AMModules
                 originalPosition = other.originalPosition;
                 originalRotation = other.originalRotation;
                 originalScale = other.originalScale;
+            }
+
+            public void RefreshOriginals(Transform bone)
+            {
+                if (originalPosition.hasValue)
+                    originalPosition = bone.localPosition;
+                if (originalRotation.hasValue)
+                    originalRotation = bone.localRotation;
+                if (originalScale.hasValue)
+                    originalScale = bone.localScale;
             }
         }
         #endregion
@@ -1156,7 +1167,7 @@ namespace HSPE.AMModules
                 {
                     Transform obj = _parent.transform.Find(kvp.Key.transform.GetPathFrom(other._parent.transform));
                     if (obj != null)
-                        _dirtyBones.Add(obj.gameObject, new TransformData(kvp.Value));
+                        AddDirtyBone(obj.gameObject, new TransformData(kvp.Value));
                 }
                 _boneEditionScroll = other._boneEditionScroll;
                 _shortcutsScroll = other._shortcutsScroll;
@@ -1258,7 +1269,7 @@ namespace HSPE.AMModules
                         if (data.position.hasValue || data.rotation.hasValue || data.scale.hasValue)
                         {
                             changed = true;
-                            _dirtyBones.Add(obj.gameObject, data);
+                            AddDirtyBone(obj.gameObject, data);
                         }
                     }
                     catch (Exception e)
@@ -1533,9 +1544,15 @@ namespace HSPE.AMModules
             if (_dirtyBones.TryGetValue(go, out data) == false)
             {
                 data = new TransformData();
-                _dirtyBones.Add(go, data);
+                AddDirtyBone(go, data);
             }
             return data;
+        }
+
+        private void AddDirtyBone(GameObject go, TransformData data)
+        {
+            data.itemBone = ItemBoneReference.Create(_parent.transform, go.transform);
+            _dirtyBones.Add(go, data);
         }
 
         private void SetBoneNotDirtyIf(GameObject go)
@@ -1612,13 +1629,22 @@ namespace HSPE.AMModules
                     kvp.Key.transform.localPosition = kvp.Value.position;
             }
             if (shouldClean)
+                ReplaceDestroyedBones();
+        }
+
+        // Moves edits of destroyed bones to the new bones if the same item was loaded again, otherwise removes them
+        private void ReplaceDestroyedBones()
+        {
+            Dictionary<GameObject, TransformData> newDirtyBones = _dirtyBones.Where(x => x.Key != null).ToDictionary(x => x.Key, x => x.Value);
+            foreach (TransformData data in _dirtyBones.Where(x => x.Key == null).Select(x => x.Value))
             {
-                Dictionary<GameObject, TransformData> newDirtyBones = new Dictionary<GameObject, TransformData>();
-                foreach (KeyValuePair<GameObject, TransformData> kvp in _dirtyBones)
-                    if (kvp.Key != null)
-                        newDirtyBones.Add(kvp.Key, kvp.Value);
-                _dirtyBones = newDirtyBones;
+                Transform bone = data.itemBone?.Find();
+                if (bone == null || newDirtyBones.ContainsKey(bone.gameObject))
+                    continue;
+                data.RefreshOriginals(bone);
+                newDirtyBones.Add(bone.gameObject, data);
             }
+            _dirtyBones = newDirtyBones;
         }
 
         public override void UpdateGizmos()

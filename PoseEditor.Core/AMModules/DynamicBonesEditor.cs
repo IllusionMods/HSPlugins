@@ -59,6 +59,7 @@ namespace HSPE.AMModules
             public float currentInert;
             public EditableValue<float> originalRadius;
             public float currentRadius;
+            public ItemBoneReference itemBone;
 
             public DynamicBoneData()
             {
@@ -95,6 +96,8 @@ namespace HSPE.AMModules
                 currentStiffness = other.currentStiffness;
                 currentInert = other.currentInert;
                 currentRadius = other.currentRadius;
+
+                itemBone = other.itemBone;
             }
         }
 
@@ -403,11 +406,12 @@ namespace HSPE.AMModules
                 _headlessReconstructionTimeout--;
                 foreach (KeyValuePair<Transform, DynamicBoneData> pair in _headlessDirtyDynamicBones.ToList())
                 {
-                    if (pair.Key == null)
+                    Transform root = pair.Key != null ? pair.Key : pair.Value.itemBone?.Find();
+                    if (root == null)
                         continue;
                     foreach (DynamicBone db in _dynamicBones)
                     {
-                        if (db != null && _dirtyDynamicBones.ContainsKey(db) == false && (db.m_Root == pair.Key || db.transform == pair.Key))
+                        if (db != null && _dirtyDynamicBones.ContainsKey(db) == false && (db.m_Root == root || db.transform == root))
                         {
                             _dirtyDynamicBones.Add(db, pair.Value);
 
@@ -1255,7 +1259,7 @@ namespace HSPE.AMModules
                             db.m_Inert = kvp.Key.m_Inert;
                         if (kvp.Value.originalRadius.hasValue)
                             db.m_Radius = kvp.Key.m_Radius;
-                        _dirtyDynamicBones.Add(db, new DynamicBoneData(kvp.Value));
+                        AddDirtyDynamicBone(db, new DynamicBoneData(kvp.Value));
                         UpdateRelativeDirectionRegistration(db, _dirtyDynamicBones[db]);
                         ApplyRelativeDirections(db);
                     }
@@ -1563,7 +1567,7 @@ namespace HSPE.AMModules
             {
                 loaded = true;
                 NotifyDynamicBoneForUpdate(db);
-                _dirtyDynamicBones.Add(db, data);
+                AddDirtyDynamicBone(db, data);
                 UpdateRelativeDirectionRegistration(db, data);
                 ApplyRelativeDirections(db);
             }
@@ -1695,9 +1699,20 @@ namespace HSPE.AMModules
             if (_dirtyDynamicBones.TryGetValue(bone, out data) == false)
             {
                 data = new DynamicBoneData();
-                _dirtyDynamicBones.Add(bone, data);
+                AddDirtyDynamicBone(bone, data);
             }
             return data;
+        }
+
+        private void AddDirtyDynamicBone(DynamicBone bone, DynamicBoneData data)
+        {
+            data.itemBone = ItemBoneReference.Create(_parent.transform, GetRootTransform(bone));
+            _dirtyDynamicBones.Add(bone, data);
+        }
+
+        private static Transform GetRootTransform(DynamicBone bone)
+        {
+            return bone.m_Root != null ? bone.m_Root : bone.transform;
         }
 
         private bool IsDynamicBoneDirty(DynamicBone bone)
@@ -1773,7 +1788,7 @@ namespace HSPE.AMModules
             {
                 if (pair.Key != null)
                 {
-                    _headlessDirtyDynamicBones.Add(pair.Key.m_Root != null ? pair.Key.m_Root : pair.Key.transform, new DynamicBoneData(pair.Value));
+                    _headlessDirtyDynamicBones.Add(GetRootTransform(pair.Key), new DynamicBoneData(pair.Value));
                     _headlessReconstructionTimeout = 5;
                     SetDynamicBoneNotDirty(pair.Key);
                 }
