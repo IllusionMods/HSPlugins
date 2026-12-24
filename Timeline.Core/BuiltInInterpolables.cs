@@ -280,7 +280,11 @@ namespace Timeline
                         OCIChar chara = (OCIChar)oci;
                         OICharInfo.AnimeInfo info = (OICharInfo.AnimeInfo)leftValue;
                         if (chara.oiCharInfo.animeInfo.group != info.group || chara.oiCharInfo.animeInfo.category != info.category || chara.oiCharInfo.animeInfo.no != info.no)
+                        {
                             chara.LoadAnime(info.group, info.category, info.no);
+                            // The animator only switches to the new state on its next update. Until then charAnimationTime would get the old state and play it again
+                            chara.charAnimeCtrl.animator.Update(0f);
+                        }
                     },
                     interpolateAfter: null,
                     isCompatibleWithTarget: (oci) => oci is OCIChar,
