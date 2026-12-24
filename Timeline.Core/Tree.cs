@@ -214,6 +214,14 @@ namespace Timeline
             }
         }
 
+        /// <summary>
+        /// Remove all groups that don't have any leaves in them, including nested ones.
+        /// </summary>
+        public void RemoveEmptyGroups()
+        {
+            RemoveEmptyGroups(_rootGroup);
+        }
+
         public void Clear()
         {
             _rootGroup.children.Clear();
@@ -320,6 +328,23 @@ namespace Timeline
                 // This brute force approach is required because in some cases the above is not enough (dunno why, I didn't write this class I just fix things)
                 RemoveRecursive(_rootGroup, node);
             }
+        }
+
+        private void RemoveEmptyGroups(GroupNode<TGroup> parent)
+        {
+            parent.children.RemoveAll(node =>
+            {
+                if (node.type != INodeType.Group)
+                    return false;
+
+                GroupNode<TGroup> group = (GroupNode<TGroup>)node;
+                RemoveEmptyGroups(group);
+                if (group.children.Count > 0)
+                    return false;
+
+                _nodes.Remove(group.GetHashCode());
+                return true;
+            });
         }
 
         private static void RemoveRecursive(GroupNode<TGroup> group, INode node)
