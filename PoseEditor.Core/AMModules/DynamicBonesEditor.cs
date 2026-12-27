@@ -100,28 +100,68 @@ namespace HSPE.AMModules
 
         private class DebugLines
         {
+            // All non-selected bones' gizmos (gravity, force, both, circle) are merged into a
+            // single shared Discrete VectorLine: 1 draw call / 1 mesh upload per frame instead of 4N.
+            // The selected bone keeps its own DebugDynamicBone so dragging and highlighting are unchanged.
+            private const int _batchCircleSegments = 12;
+            private const float _scale = 10f;
+            private static readonly float[] _circleCos = new float[_batchCircleSegments + 1];
+            private static readonly float[] _circleSin = new float[_batchCircleSegments + 1];
+
             private readonly List<DebugDynamicBone> _debugLines = new List<DebugDynamicBone>();
+            private VectorLine _batchLine;
+            private bool _batchActive;
+            private readonly List<Vector3> _batchPoints = new List<Vector3>();
+            private readonly List<Color32> _batchColors = new List<Color32>();
+
+            static DebugLines()
+            {
+                for (int i = 0; i <= _batchCircleSegments; i++)
+                {
+                    float angle = (float)(2.0 * Math.PI * i / _batchCircleSegments);
+                    _circleCos[i] = (float)Math.Cos(angle);
+                    _circleSin[i] = (float)Math.Sin(angle);
+                }
+            }
 
             public void Draw(List<DynamicBone> dynamicBones, DynamicBone target, Dictionary<DynamicBone, DynamicBoneData> dirtyDynamicBones)
             {
+                _batchPoints.Clear();
+                _batchColors.Clear();
+
+                bool showAll = _showAllDebugDB;
+                Camera cam = Camera.main;
+                Vector3 camPos = cam.transform.position;
+                Vector3 forward = cam.transform.forward;
+                Vector3 u = new Vector3(forward.z, 0f, -forward.x);
+                if (u.sqrMagnitude < 1e-6f)
+                    u = Vector3.right;
+                u.Normalize();
+                Vector3 v = Vector3.Cross(forward, u);
+
                 int i = 0;
                 foreach (DynamicBone db in dynamicBones)
                 {
                     if (db.m_Root == null)
                         continue;
+                    bool isTarget = db == target;
                     DebugDynamicBone debug;
                     if (i < _debugLines.Count)
                     {
                         debug = _debugLines[i];
-                        debug.SetActive(true);
                     }
                     else
                     {
                         debug = new DebugDynamicBone(db);
                         _debugLines.Add(debug);
                     }
-                    debug.SetActive(_showAllDebugDB || db == target);
-                    debug.Draw(db, db == target, dirtyDynamicBones.ContainsKey(db));
+                    // Only the selected bone keeps vanilla per-bone VectorLines (with arrowheads);
+                    // all other bones go into the single batch line when Show All is enabled.
+                    debug.SetActive(isTarget);
+                    if (isTarget)
+                        debug.Draw(db, true, dirtyDynamicBones.ContainsKey(db));
+                    else if (showAll)
+                        AddBatch(db, dirtyDynamicBones.ContainsKey(db), camPos, u, v);
                     ++i;
                 }
                 for (; i < _debugLines.Count; ++i)
@@ -130,6 +170,7 @@ namespace HSPE.AMModules
                     if (debug.IsActive())
                         debug.SetActive(false);
                 }
+                DrawBatch(showAll && _batchColors.Count > 0);
             }
 
             public void Destroy()
@@ -139,6 +180,7 @@ namespace HSPE.AMModules
                     {
                         _debugLines[i].Destroy();
                     }
+                DestroyBatchLines();
             }
 
             public void SetActive(bool active, int limit = -1)
@@ -151,6 +193,106 @@ namespace HSPE.AMModules
                 {
                     _debugLines[i].SetActive(active);
                 }
+                // Batch lines are activated only by DrawBatch (Show All + sampled bones).
+                // SelectionChanged/GUILogic call SetActive(true) even when Show All is off,
+                // which would otherwise wake up stale batch geometry.
+                if (!active)
+                    SetBatchActive(false);
+            }
+
+            private void AddBatch(DynamicBone db, bool isDirty, Vector3 camPos, Vector3 u, Vector3 v)
+            {
+                Transform end = (db.m_Root ?? db.transform).GetFirstLeaf();
+                Vector3 origin = end.position;
+                Vector3 gravityEnd = origin + db.m_Gravity * _scale;
+                Vector3 forceEnd = gravityEnd + db.m_Force * _scale;
+
+                float distance = 1 - (Mathf.Clamp((origin - camPos).sqrMagnitude, 5, 20) - 5) / 15;
+                if (distance < 0.2f)
+                    distance = 0.2f;
+
+                Color gravityColor = _redColor;
+                gravityColor.a = distance;
+                Color forceColor = _blueColor;
+                forceColor.a = distance;
+                Color circleColor = isDirty ? Color.magenta : _greenColor;
+                circleColor.a = distance;
+
+                AddSegment(origin, gravityEnd, gravityColor);
+                AddSegment(gravityEnd, forceEnd, forceColor);
+                AddSegment(origin, forceEnd, circleColor);
+
+                float radius = _dynamicBonesDragRadius;
+                float prevC = 1f, prevS = 0f;
+                for (int k = 1; k <= _batchCircleSegments; k++)
+                {
+                    float c = _circleCos[k], s = _circleSin[k];
+                    _batchPoints.Add(origin + (u * prevC + v * prevS) * radius);
+                    _batchPoints.Add(origin + (u * c + v * s) * radius);
+                    _batchColors.Add(circleColor);
+                    prevC = c;
+                    prevS = s;
+                }
+            }
+
+            private void AddSegment(Vector3 a, Vector3 b, Color color)
+            {
+                _batchPoints.Add(a);
+                _batchPoints.Add(b);
+                _batchColors.Add(color);
+            }
+
+            private void EnsureBatchLines()
+            {
+                if (_batchLine != null)
+                    return;
+                // Separate list: VectorLine stores the reference directly in points3.
+                _batchLine = new VectorLine("KKPE_BatchGizmos", new List<Vector3>(), 4f, LineType.Discrete);
+                _batchLine.active = false;
+                _batchActive = false;
+            }
+
+            private void DestroyBatchLines()
+            {
+                VectorLine.Destroy(ref _batchLine);
+                _batchActive = false;
+            }
+
+            private void SetBatchActive(bool active)
+            {
+                if (_batchLine == null || _batchActive == active)
+                    return;
+                _batchActive = active;
+                _batchLine.active = active;
+            }
+
+            private void DrawBatch(bool active)
+            {
+                EnsureBatchLines();
+                SetBatchActive(active);
+                if (!active)
+                    return;
+                try
+                {
+                    SubmitBatch();
+                }
+                catch (NullReferenceException)
+                {
+                    // After a scene change Vectrosity's internal GameObject can become a Unity fake-null.
+                    DestroyBatchLines();
+                    EnsureBatchLines();
+                    SetBatchActive(true);
+                    SubmitBatch();
+                }
+            }
+
+            private void SubmitBatch()
+            {
+                List<Vector3> target = _batchLine.points3;
+                target.Clear();
+                target.AddRange(_batchPoints);
+                _batchLine.SetColors(_batchColors);
+                _batchLine.Draw();
             }
         }
 
@@ -191,6 +333,7 @@ namespace HSPE.AMModules
                 _circle = VectorLine.SetLine(_greenColor, new Vector3[37]);
                 _circle.lineWidth = 4f;
                 _circle.MakeCircle(end.position, Camera.main.transform.forward, _dynamicBonesDragRadius);
+                SetActive(true); // Sync _lastActive with VectorLine's default active state
             }
 
             public void Draw(DynamicBone db, bool isTarget, bool isDirty)
