@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -1213,6 +1213,8 @@ namespace HSPE.AMModules
             }
             else
                 db.SetupParticles();
+
+            ParticleChainIntegrity.Prune(db);
         }
 
         public override void UpdateGizmos()
