@@ -1124,7 +1124,9 @@ namespace HSPE.AMModules
             XmlNode collidersEditor = xmlNode.FindChildNode("collidersEditor");
             if (collidersEditor != null)
             {
-                _addNewDynamicBonesAsDefault = collidersEditor.Attributes["addNewDynamicBonesAsDefault"] == null || XmlConvert.ToBoolean(collidersEditor.Attributes["addNewDynamicBonesAsDefault"].Value);
+                _addNewDynamicBonesAsDefault = collidersEditor.Attributes["addNewDynamicBonesAsDefault"] == null
+                    ? DefaultAddNewDynamicBones(_colliderTarget)
+                    : XmlConvert.ToBoolean(collidersEditor.Attributes["addNewDynamicBonesAsDefault"].Value);
                 // Register all DynamicBones that where loaded before the import
                 if (MainWindow._lastLoadType == MainWindow.LoadType.Import && _isLoneCollider)
                 {
@@ -1135,6 +1137,8 @@ namespace HSPE.AMModules
                     }, 5);
                 }
             }
+            else
+                _addNewDynamicBonesAsDefault = DefaultAddNewDynamicBones(_colliderTarget);
             return changed;
         }
         #endregion
@@ -1222,6 +1226,8 @@ namespace HSPE.AMModules
             if (data.originalBound.hasValue == false)
                 data.originalBound = collider.m_Bound;
             collider.m_Bound = bound;
+            if (bound == DynamicBoneColliderBase.Bound.Inside && ReferenceEquals(collider, _colliderTarget))
+                _addNewDynamicBonesAsDefault = false;
         }
 
         private void SetColliderRadius(DynamicBoneCollider collider, float radius)
@@ -1240,9 +1246,16 @@ namespace HSPE.AMModules
             collider.m_Height = height;
         }
 
+        private static bool DefaultAddNewDynamicBones(DynamicBoneColliderBase collider)
+        {
+            // Inside colliders constrain DynamicBones to a volume; auto-enabling every new
+            // DynamicBone makes them affect the whole character. Default to off for Inside.
+            return collider == null || collider.m_Bound != DynamicBoneColliderBase.Bound.Inside;
+        }
+
         private void ResetAll()
         {
-            _addNewDynamicBonesAsDefault = true;
+            _addNewDynamicBonesAsDefault = DefaultAddNewDynamicBones(_colliderTarget);
             foreach (KeyValuePair<DynamicBoneColliderBase, ColliderDataBase> pair in new Dictionary<DynamicBoneColliderBase, ColliderDataBase>(_dirtyColliders))
                 SetColliderNotDirty(pair.Key);
             _dirtyColliders.Clear();
@@ -1277,7 +1290,7 @@ namespace HSPE.AMModules
                 data.ResetWithParent(collider);
                 _dirtyColliders.Remove(collider);
             }
-            _addNewDynamicBonesAsDefault = true;
+            _addNewDynamicBonesAsDefault = DefaultAddNewDynamicBones(_colliderTarget);
         }
 
         public void SetIgnoreDynamicBone(DynamicBoneColliderBase collider, PoseController dynamicBoneParent, object dynamicBone, bool ignore)
